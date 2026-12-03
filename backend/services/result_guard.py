@@ -102,9 +102,19 @@ def resolve_artifact_path(path: str):
     if not rest:
         return None
     abs_path = os.path.normpath(os.path.join(base, rest))
-    # 防越界：normpath 之后必须仍落在 base 之内；否则视为不在已知输出目录，不再继续解析
-    _base_norm = os.path.normpath(base)
-    if not (abs_path == _base_norm or abs_path.startswith(_base_norm + os.sep)):
+    # Check both lexical and resolved paths, including symlink targets.
+    def confined(candidate):
+        try:
+            root = os.path.abspath(base)
+            real_root = os.path.realpath(root)
+            return (
+                os.path.commonpath([root, os.path.abspath(candidate)]) == root
+                and os.path.commonpath([real_root, os.path.realpath(candidate)]) == real_root
+            )
+        except (ValueError, OSError):
+            return False
+
+    if not confined(abs_path):
         return None
     if os.path.exists(abs_path):
         return abs_path
@@ -116,7 +126,7 @@ def resolve_artifact_path(path: str):
             for fname in os.listdir(parent_dir):
                 if fname.endswith("_" + base_name):
                     candidate = os.path.join(parent_dir, fname)
-                    if os.path.isfile(candidate):
+                    if confined(candidate) and os.path.isfile(candidate):
                         return candidate
         except OSError:
             pass
