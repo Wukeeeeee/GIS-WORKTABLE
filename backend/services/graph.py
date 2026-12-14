@@ -949,6 +949,7 @@ def run_agent(
                     break
                 _record_run_finish(_run_id, "工具调度发生异常，未重放任务", "error")
                 return {
+                    "execution_status": "error",
                     "response": "工具调度发生异常，已停止自动重放以避免重复执行。请检查工具记录后重试。",
                     "reasoning": None, "layers": [], "images": [],
                     "heatmap": None, "clear_layers": False, "layer_ops": [],
@@ -975,7 +976,7 @@ def run_agent(
                 _record_run_finish(_run_id, friendly, "error")
                 partial = get_pending_state()
                 return {
-                    "response": friendly, "reasoning": None,
+                    "response": friendly, "reasoning": None, "execution_status": "error",
                     "layers": partial["layers"], "images": partial["images"],
                     "heatmap": partial["heatmap"], "clear_layers": partial["clear_layers"],
                     "layer_ops": partial["layer_ops"],
@@ -990,7 +991,7 @@ def run_agent(
                 friendly = f"AI 服务调用失败: {error_msg}"
             _record_run_finish(_run_id, friendly, "error")
             return {
-                "response": friendly, "reasoning": None,
+                "response": friendly, "reasoning": None, "execution_status": "error",
                 "layers": [],
                 "images": [],
                 "heatmap": None,
@@ -1162,6 +1163,8 @@ def run_agent(
         session_id, _start_registered, [l.get("name") for l in pending.get("layers", [])]
     )
 
+    if _run_finish_status == "success" and _turn_has_warning(final_messages):
+        _run_finish_status = "partial"
     # 结束记录落入 SQLite 台账
     _g_status = "PASS" if _guard.get("ok") else "FAIL"
     _record_run_finish(_run_id, final_text, _run_finish_status, _g_status)
@@ -1182,6 +1185,7 @@ def run_agent(
 
     return {
         "response": final_text,
+        "execution_status": _run_finish_status,
         "reasoning": final_reasoning,
         "layers": pending["layers"],
         "images": pending["images"],
@@ -1282,12 +1286,24 @@ def _stream_tool_failure(content: object) -> tuple[bool, str]:
     return failed, (text[:240] if failed else "")
 
 
+def _turn_has_warning(messages: list) -> bool:
+    """Only inspect tools after the most recent user message, never previous turns."""
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            break
+        if isinstance(msg, ToolMessage) and _stream_tool_warning(msg.content):
+            return True
+    return False
+
+
 def _stream_tool_warning(content: object) -> bool:
     """读取完整结果的部分成功标记，避免 SSE 文本截断丢失警告。"""
     value = content
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            # Statistics tools keep readable text and append a machine-readable summary.
+            _, marker, summary = value.rpartition("\nSTATS_SUMMARY: ")
+            value = json.loads(summary.split("\n", 1)[0] if marker else value)
         except (TypeError, ValueError):
             return False
     if not isinstance(value, dict):
@@ -1528,6 +1544,7 @@ def _run_agent_stream_impl(
     _usage_attempts = []
     _ai_waiting_choice = False  # 初始化，防止 stream 提前异常/空流时 L1021 引用未定义变量
     try:
+        _had_warning = False
         msgs = []  # 初始化，防止空流时后续结果整理引用未定义变量
         _workflow_node_calls = {}
         for _stream_item in _stream_with_deadline(
@@ -1617,6 +1634,9 @@ def _run_agent_stream_impl(
             if not msgs:
                 continue
             _usage_attempts.append(list(msgs))
+            # Capture structured flags before context trimming can break the JSON.
+            _step_warning = _stream_tool_warning(msgs[-1].content) if isinstance(msgs[-1], ToolMessage) else False
+            _had_warning = _had_warning or _step_warning
             # --- 上下文膨胀兜底 1：截断过大的工具结果 ---
             if GRAPH_TOOL_OUT_MAX_CHARS > 0:
                 for _m in msgs:
@@ -1683,9 +1703,9 @@ def _run_agent_stream_impl(
                     "tool_call_id": _call_id,
                     "step_id": _call_meta["step_id"],
                     "step_label": _call_meta["step_label"],
-                    "status": "error" if _tool_error else "success",
+                    "status": "error" if _tool_error else ("partial" if _step_warning else "success"),
                     "is_error": _tool_error,
-                    "has_warning": _stream_tool_warning(last.content),
+                    "has_warning": _step_warning,
                     "error_message": _error_message if _tool_error else "",
                 }, ensure_ascii=False)
                 yield f"data: {event}\n\n"
@@ -1908,16 +1928,18 @@ def _run_agent_stream_impl(
                             )
                             _step_id = _retry_step_ids.setdefault(_step_key, "step-" + uuid.uuid4().hex[:12])
                         _content_error, _error_message = _stream_tool_failure(_retry_msg.content)
+                        _retry_warning = _stream_tool_warning(_retry_msg.content)
+                        _had_warning = _had_warning or _retry_warning
                         _tool_error = getattr(_retry_msg, "status", None) == "error" or _content_error
                         event = json.dumps({
                             "type": "tool_end", "name": _tool_name,
                             "output": str(_retry_msg.content or "")[:1200],
                             "tool_call_id": _call_id,
                             "step_id": _step_id, "step_label": _step_label,
-                            "status": "error" if _tool_error else "success",
+                            "status": "error" if _tool_error else ("partial" if _retry_warning else "success"),
                             "is_error": _tool_error,
                             "error_message": _error_message if _tool_error else "",
-                            "has_warning": _stream_tool_warning(_retry_msg.content),
+                            "has_warning": _retry_warning,
                         }, ensure_ascii=False)
                         yield f"data: {event}\n\n"
                 pending = get_pending_state()
@@ -2038,6 +2060,8 @@ def _run_agent_stream_impl(
     )
 
     _g_status = "PASS" if _guard.get("ok") else "FAIL"
+    if _run_finish_status == "success" and (_had_warning or _turn_has_warning(msgs)):
+        _run_finish_status = "partial"
     _record_run_finish(_run_id, final_text, _run_finish_status, _g_status)
     if run_context is not None:
         run_context["finished"] = True

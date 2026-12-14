@@ -2,7 +2,6 @@
 """阶段 C：分析报告生成 + 数据质量检查工具测试"""
 import os
 import sys
-import threading
 import pytest
 from pathlib import Path
 from backend.services import tools as T
@@ -40,43 +39,14 @@ _GOOD_POINTS = {
 }
 
 
-def _isolate_report_quality_state(monkeypatch, tmp_path):
-    from backend.services.tool_modules import runtime
-
+def _isolate_report_quality_state(monkeypatch, tmp_path, tool_runtime_isolator):
+    tool_runtime_isolator(monkeypatch, tmp_path / "runtime-state")
     output_dir = str(tmp_path / "tool-runtime")
-    isolated_runtime = {
-        "_registered_layers": {},
-        "_pending_layers": [],
-        "_pending_layer_ops": [],
-        "_pending_images": [],
-        "_pending_qa_warnings": [],
-        "_pending_aoi_suggestions": {},
-        "_pending_heatmap": {"latest": None},
-        "_clear_layers_flag": False,
-        "_current_amap_key": "",
-        "_search_call_count": 0,
-        "_domain_fail": {},
-        "_search_cache": {},
-        "_search_last_hit": {},
-        "_exec_call_count": 0,
-        "_exec_log": [],
-        "_temp_output_dir": output_dir,
-        "_workspace_dir": str(tmp_path / "workspace"),
-        "_raster_output_scope": threading.local(),
-        "_active_project_id": None,
-        "_current_task_id": "",
-        "_last_user_message": "",
-        "_current_run_id": "",
-        "_conversation_context": "",
-        "_session_locks": {},
-    }
-    for path in (output_dir, os.path.join(output_dir, "output"), isolated_runtime["_workspace_dir"]):
+    workspace_dir = str(tmp_path / "workspace")
+    for path in (output_dir, os.path.join(output_dir, "output"), workspace_dir):
         os.makedirs(path, exist_ok=True)
-    with runtime._state_lock, runtime._session_locks_guard:
-        for name, value in isolated_runtime.items():
-            monkeypatch.setattr(T, name, value)
-    monkeypatch.setattr(sys.modules[__name__], "_registered_layers", isolated_runtime["_registered_layers"])
-    monkeypatch.setattr(sys.modules[__name__], "_pending_images", isolated_runtime["_pending_images"])
+    monkeypatch.setattr(T, "_temp_output_dir", output_dir)
+    monkeypatch.setattr(T, "_workspace_dir", workspace_dir)
     history_state = {
         "_CUSTOM_PATH": [str(tmp_path / "tool_history.json")],
         "_ENTRIES": [],
@@ -90,17 +60,23 @@ def _isolate_report_quality_state(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _clean(tmp_path, monkeypatch):
-    _isolate_report_quality_state(monkeypatch, tmp_path)
-    reset_state()
+def _clean(tmp_path, monkeypatch, tool_runtime_isolator):
+    _isolate_report_quality_state(monkeypatch, tmp_path, tool_runtime_isolator)
     yield
-    reset_state()
 
 
-def test_report_quality_fixture_restores_existing_runtime_and_history_state(tmp_path):
+def test_report_quality_fixture_restores_existing_runtime_and_history_state(
+    tmp_path, tool_runtime_isolator
+):
     from backend.services.tool_modules import runtime
+    from backend.services import task_manager
 
     registry, pending_images = runtime._registered_layers, runtime._pending_images
+    tasks, active_sessions, task_base_dir = (
+        task_manager._tasks,
+        task_manager._session_active,
+        task_manager._BASE_DIR,
+    )
     entries, history_path = history_service._ENTRIES, history_service._CUSTOM_PATH
     registry["outside-sentinel"] = {"sentinel": True}
     pending_images.append({"path": "outside-image-sentinel"})
@@ -110,9 +86,14 @@ def test_report_quality_fixture_restores_existing_runtime_and_history_state(tmp_
 
     patcher = pytest.MonkeyPatch()
     try:
-        _isolate_report_quality_state(patcher, tmp_path)
+        _isolate_report_quality_state(
+            patcher, tmp_path / "nested-isolation", tool_runtime_isolator
+        )
         assert runtime._registered_layers is not registry
         assert runtime._pending_images is not pending_images
+        assert task_manager._tasks is not tasks
+        assert task_manager._session_active is not active_sessions
+        assert task_manager._BASE_DIR != task_base_dir
         assert history_service._ENTRIES is not entries
         assert history_service._CUSTOM_PATH is not history_path
         assert T._registered_layers is runtime._registered_layers
@@ -123,6 +104,9 @@ def test_report_quality_fixture_restores_existing_runtime_and_history_state(tmp_
 
     assert runtime._registered_layers is registry and registry["outside-sentinel"]["sentinel"]
     assert runtime._pending_images is pending_images and pending_images[-1]["path"] == "outside-image-sentinel"
+    assert task_manager._tasks is tasks
+    assert task_manager._session_active is active_sessions
+    assert task_manager._BASE_DIR == task_base_dir
     assert history_service._ENTRIES is entries and entries[-1]["tool"] == "outside-history-sentinel"
     assert history_service._CUSTOM_PATH is history_path
     assert history_path[0] == "outside-history-path.json"

@@ -95,6 +95,24 @@ def test_nonstream_does_not_retry_after_tool_started_and_returns_partial_map_ops
     assert result["layer_ops"] == [{"action": "dem_result", "name": "partial.tif.png"}]
 
 
+def test_nonstream_partial_is_recorded_and_returned(monkeypatch):
+    from langchain_core.messages import ToolMessage
+
+    class FakeAgent:
+        def invoke(self, payload, config=None):
+            return {"messages": list(payload["messages"]) + [
+                ToolMessage(content='{"partial": true}', name="spatial_intersect", tool_call_id="one"),
+                AIMessage(content="已生成部分结果"),
+            ]}
+
+    _patch_agent_run(monkeypatch, FakeAgent())
+    recorded = []
+    monkeypatch.setattr(graph, "_record_run_finish", lambda *args: recorded.append(args[2]))
+    result = _run_agent("nonstream-partial")
+    assert result["execution_status"] == "partial"
+    assert recorded == ["partial"]
+
+
 def test_nonstream_still_retries_transient_error_before_any_tool(monkeypatch):
     class FakeAgent:
         calls = 0

@@ -1196,6 +1196,79 @@ class TestExportLayer:
 
         assert check["ok"], check
 
+    @pytest.mark.parametrize("export_format", ["geotiff", "tif", "tiff"])
+    def test_geotiff_export_copies_source_registers_artifact_and_serves_download(self, export_format, tmp_path, monkeypatch):
+        import re
+        import time
+        import uuid
+        import numpy as np
+        import rasterio
+        from rasterio.transform import from_origin
+        from fastapi.testclient import TestClient
+        from backend import main
+        from backend.services import result_guard, storage_service
+
+        out_dir = tmp_path / "output"
+        out_dir.mkdir()
+        src_tif = tmp_path / "dem_src.tif"
+        arr = np.array([[10.5, 20.5], [30.5, 40.5]], dtype=np.float32)
+        with rasterio.open(
+            src_tif, "w", driver="GTiff", height=2, width=2, count=1,
+            dtype="float32", crs="EPSG:4326", transform=from_origin(112.0, 28.0, 0.01, 0.01),
+        ) as dst:
+            dst.write(arr, 1)
+
+        monkeypatch.setattr(T, "_temp_output_dir", str(out_dir))
+        monkeypatch.setattr(main, "_TEMP_OUTPUT_DIR", str(out_dir))
+        monkeypatch.setattr(storage_service, "_CUSTOM_DB_PATH", [str(tmp_path / "workspace.db")])
+        storage_service.init_db()
+        monkeypatch.setitem(result_guard._OUTPUT_DIRS, "output", str(out_dir))
+
+        T._register_raster_layer("dem_export_src", {"bounds": [112.0, 27.98, 112.02, 28.0]}, source_path=str(src_tif))
+        run_id = f"run_geotiff_{uuid.uuid4().hex}"
+        assert storage_service.record_run_start(run_id, "test-session", f"export {export_format}")
+        T.set_current_run(run_id)
+        started_at = time.time()
+
+        result = export_layer.invoke({"layer_name": "dem_export_src", "format": export_format})
+        match = re.search(r"/output/([^\s）]+?\.tif)", result)
+        assert match, result
+        fname = match.group(1)
+        exported_path = (out_dir / fname).resolve()
+        assert exported_path.is_file()
+        with rasterio.open(exported_path) as ds:
+            assert str(ds.crs) == "EPSG:4326"
+            assert (ds.height, ds.width, ds.count) == (2, 2, 1)
+            np.testing.assert_allclose(ds.read(1), arr)
+
+        check = result_guard.verify_result(result, run_id=run_id, run_start_time=started_at)
+        assert check["ok"], check
+
+        response = TestClient(main.app).get(f"/output/{fname}?download=true")
+        assert response.status_code == 200
+        assert response.content == exported_path.read_bytes()
+        assert "attachment" in response.headers.get("content-disposition", "")
+
+    def test_geotiff_export_of_preview_only_raster_fails_cleanly(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(T, "_temp_output_dir", str(tmp_path))
+        T._register_raster_layer("preview_only_dem", {"bounds": [0, 0, 1, 1]})
+
+        result = export_layer.invoke({"layer_name": "preview_only_dem", "format": "geotiff"})
+
+        assert "GeoTIFF导出失败:" in result
+        assert T._tool_result_failed("export_layer", result)
+        assert list(tmp_path.iterdir()) == []
+
+    def test_geotiff_export_of_vector_layer_fails_cleanly(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(T, "_temp_output_dir", str(tmp_path))
+        _setup("vec_pts", _POINTS)
+
+        result = export_layer.invoke({"layer_name": "vec_pts", "format": "geotiff"})
+
+        assert "仅支持栅格图层导出" in result
+        assert T._tool_result_failed("export_layer", result)
+        assert list(tmp_path.iterdir()) == []
+
 
 
 

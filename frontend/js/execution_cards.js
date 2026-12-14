@@ -321,6 +321,10 @@ window.GIS = window.GIS || {};
             card.outputs.push('未确认地图操作已经应用');
           } else setStatus(card, card.warning ? 'warning' : 'success');
         }
+        else if (status === 'partial') {
+          if (currentError(card)) setStatus(card, 'failed');
+          else setStatus(card, 'warning', message || '部分完成或有警告');
+        }
         else if (status === 'cancelled') setStatus(card, 'cancelled');
         else if (status === 'interrupted') setStatus(card, 'interrupted');
         else if (status === 'waiting') setStatus(card, 'waiting');
@@ -331,9 +335,9 @@ window.GIS = window.GIS || {};
         updateProgress(card);
       });
       return {
-        partial: status === 'success' && Array.from(cards.values()).some(function(card) {
+        partial: status === 'partial' || (status === 'success' && Array.from(cards.values()).some(function(card) {
           return card.status === 'failed' || card.status === 'warning';
-        }),
+        })),
       };
     }
     function resolveWaiting(cancelled) {

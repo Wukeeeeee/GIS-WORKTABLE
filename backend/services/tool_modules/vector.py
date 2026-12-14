@@ -1131,6 +1131,11 @@ def spatial_buffer(layer_name: str, distance: float, unit: str = "m", dissolve: 
                 "ok_cells": _okc,
                 "failed_cells": _attempted_batches - _okc,
             }
+            if _cstats["failed_cells"]:
+                return (
+                    f"缓冲区分析失败: 分批处理有 {_cstats['failed_cells']}/{_cstats['cells']} 批失败，"
+                    "为避免生成不完整结果，未创建输出图层"
+                )
             if _buf_parts:
                 gdf_utm = _pd.concat(_buf_parts, ignore_index=True)
                 gdf_utm = gpd.GeoDataFrame(gdf_utm, geometry="geometry", crs=crs_utm)
@@ -1248,6 +1253,16 @@ def spatial_multi_ring_buffer(layer_name: str, distances: str, unit: str = "m", 
         return f"多环缓冲区失败: {str(e)[:300]}\n{traceback.format_exc()[:200]}"
 
 
+def _overlay_result_text(message, result_name, feature_count, chunk_stats):
+    if chunk_stats and chunk_stats["failed_cells"]:
+        return json.dumps({
+            "status": "partial", "partial": True,
+            "message": message, "layer_name": result_name,
+            "feature_count": feature_count, "failed_batches": chunk_stats["failed_cells"],
+        }, ensure_ascii=False)
+    return message
+
+
 @tool
 def spatial_intersect(layer_a: str, layer_b: str) -> str:
     """两矢量图层的空间叠置求交分析，提取共同重叠部分并合并双方属性，生成新图层上图。
@@ -1276,11 +1291,6 @@ def spatial_intersect(layer_a: str, layer_b: str) -> str:
         if result.empty:
             return f"「{name_a}」和「{name_b}」没有重叠区域"
         result_name = f"{name_a}_∩_{name_b}"
-        _gdf_to_layer(result, result_name, provenance={
-            "provider": "gis_worktable",
-            "kind": "analysis_result",
-            "processing": {"tool": "spatial_intersect", "source_layer": name_a, "other_layer": name_b},
-        })
         # 按去重覆盖面积计算比例；叠置记录保留属性组合，不合并要素。
         has_polygonal_result = result.geometry.geom_type.isin(["Polygon", "MultiPolygon"]).all()
         res_area = _gdf_area_km2(result, unique=True) if has_polygonal_result else None
@@ -1296,7 +1306,16 @@ def spatial_intersect(layer_a: str, layer_b: str) -> str:
                 stat.append(f"- 占「{name_b}」面积的 {res_area/area_b*100:.2f}%")
         stat.append(f"- 输入图层：{name_a}（{len(gdf_a)} 要素）、{name_b}（{len(gdf_b)} 要素）")
         stat.append(robust_note(rstats, tier, _cstats).strip("（）") or None)
-        return "\n".join([s for s in stat if s])
+        with _state_lock:
+            result_name = _disambiguate_layer_name(result_name)
+            stat[0] = f"相交分析完成，结果图层「{result_name}」已加载到地图。"
+            _gdf_to_layer(result, result_name, provenance={
+                "provider": "gis_worktable",
+                "kind": "analysis_result",
+                "processing": {"tool": "spatial_intersect", "source_layer": name_a, "other_layer": name_b},
+            })
+        message = "\n".join([s for s in stat if s])
+        return _overlay_result_text(message, result_name, len(result), _cstats)
     except Exception as e:
         return f"相交分析失败: {str(e)[:300]}"
 
@@ -1321,14 +1340,15 @@ def spatial_union(layer_a: str, layer_b: str) -> str:
         _cstats = None
         # union 的 B 独有区域依赖完整 A 图层；按 A 分批会重复生成不同范围的 B 差集。
         result = gpd.overlay(gdf_a, gdf_b, how="union", keep_geom_type=False)
-        result_name = f"{name_a}__{name_b}"
-        _gdf_to_layer(result, result_name, provenance={
-            "provider": "gis_worktable",
-            "kind": "analysis_result",
-            "processing": {"tool": "spatial_union", "source_layer": name_a, "other_layer": name_b},
-        })
+        with _state_lock:
+            result_name = _disambiguate_layer_name(f"{name_a}__{name_b}")
+            _gdf_to_layer(result, result_name, provenance={
+                "provider": "gis_worktable",
+                "kind": "analysis_result",
+                "processing": {"tool": "spatial_union", "source_layer": name_a, "other_layer": name_b},
+            })
         _note = robust_note(rstats, tier, _cstats)
-        return f"合并完成：{len(result)} 个要素，已加载到地图{_note}"
+        return f"合并完成：{len(result)} 个要素，图层「{result_name}」已加载到地图{_note}"
     except Exception as e:
         return f"合并失败: {str(e)[:300]}"
 
@@ -1358,11 +1378,6 @@ def spatial_difference(layer_a: str, layer_b: str) -> str:
         if result.empty:
             return f"「{name_a}」完全被「{name_b}」覆盖，无剩余部分"
         result_name = f"{name_a}_减_{name_b}"
-        _gdf_to_layer(result, result_name, provenance={
-            "provider": "gis_worktable",
-            "kind": "analysis_result",
-            "processing": {"tool": "spatial_difference", "source_layer": name_a, "other_layer": name_b},
-        })
         has_polygonal_result = result.geometry.geom_type.isin(["Polygon", "MultiPolygon"]).all()
         res_area = _gdf_area_km2(result) if has_polygonal_result else None
         area_a = _gdf_area_km2(gdf_a) if has_polygonal_result else None
@@ -1374,7 +1389,16 @@ def spatial_difference(layer_a: str, layer_b: str) -> str:
                 line += f"（占「{name_a}」的 {res_area/area_a*100:.2f}%）"
             stat.append(line)
         stat.append(robust_note(rstats, tier, _cstats).strip("（）") or None)
-        return "\n".join([s for s in stat if s])
+        with _state_lock:
+            result_name = _disambiguate_layer_name(result_name)
+            stat[0] = f"差异分析完成，结果图层「{result_name}」已加载到地图。"
+            _gdf_to_layer(result, result_name, provenance={
+                "provider": "gis_worktable",
+                "kind": "analysis_result",
+                "processing": {"tool": "spatial_difference", "source_layer": name_a, "other_layer": name_b},
+            })
+        message = "\n".join([s for s in stat if s])
+        return _overlay_result_text(message, result_name, len(result), _cstats)
     except Exception as e:
         return f"差异分析失败: {str(e)[:300]}"
 
@@ -1404,17 +1428,10 @@ def spatial_clip(layer_name: str, clip_layer: str) -> str:
         if result.empty:
             return f"裁剪后无剩余要素（「{name}」不在「{clip_name}」范围内）"
         base_result_name = f"{name}_裁剪"
-        with _state_lock:
-            result_name = _disambiguate_layer_name(base_result_name)
-            _gdf_to_layer(result, result_name, provenance={
-                "provider": "gis_worktable",
-                "kind": "analysis_result",
-                "processing": {"tool": "spatial_clip", "source_layer": name, "clip_layer": clip_name},
-            })
         has_polygonal_result = result.geometry.geom_type.isin(["Polygon", "MultiPolygon"]).all()
         res_area = _gdf_area_km2(result) if has_polygonal_result else None
         src_area = _gdf_area_km2(gdf) if has_polygonal_result else None
-        stat = [f"裁剪完成，结果图层「{result_name}」已加载到地图。",
+        stat = [f"裁剪完成，结果图层「{base_result_name}」已加载到地图。",
                 f"- 裁剪后要素数：{len(result)}"]
         if res_area is not None:
             line = f"- 裁剪后面积：{res_area:.4f} 平方千米"
@@ -1422,7 +1439,16 @@ def spatial_clip(layer_name: str, clip_layer: str) -> str:
                 line += f"（占原图层的 {res_area/src_area*100:.2f}%）"
             stat.append(line)
         stat.append(robust_note(rstats, tier, _cstats).strip("（）") or None)
-        return "\n".join([s for s in stat if s])
+        with _state_lock:
+            result_name = _disambiguate_layer_name(base_result_name)
+            stat[0] = f"裁剪完成，结果图层「{result_name}」已加载到地图。"
+            _gdf_to_layer(result, result_name, provenance={
+                "provider": "gis_worktable",
+                "kind": "analysis_result",
+                "processing": {"tool": "spatial_clip", "source_layer": name, "clip_layer": clip_name},
+            })
+        message = "\n".join([s for s in stat if s])
+        return _overlay_result_text(message, result_name, len(result), _cstats)
     except Exception as e:
         return f"裁剪失败: {str(e)[:300]}"
 
@@ -1443,9 +1469,10 @@ def spatial_centroid(layer_name: str) -> str:
         centroids = centroids[centroids.geometry.notna()]
         if centroids.empty:
             return f"错误：图层「{name}」没有可用于质心计算的有效几何"
-        result_name = f"{name}_质心"
-        _gdf_to_layer(centroids, result_name)
-        return f"已提取 {len(centroids)} 个质心，已加载到地图"
+        with _state_lock:
+            result_name = _disambiguate_layer_name(f"{name}_质心")
+            _gdf_to_layer(centroids, result_name)
+        return f"已提取 {len(centroids)} 个质心，图层「{result_name}」已加载到地图"
     except Exception as e:
         return f"质心提取失败: {str(e)[:300]}"
 
@@ -1473,18 +1500,30 @@ def spatial_dissolve(layer_name: str, group_by: str = "") -> str:
     """按属性字段融合图层几何。相同字段值的要素合并为一个。不传 group_by 则融合全部要素。"""
     try:
         import geopandas as gpd
+        from backend.services.spatial_robust import repair_geometry, robust_note
         gdf, name = _layer_to_gdf(layer_name)
         if gdf is None: return name
         if group_by and group_by not in gdf.columns:
             return f"融合失败: 图层「{name}」不存在字段「{group_by}」，未创建结果图层"
+        gdf, rstats = repair_geometry(gdf)
+        if len(gdf) == 0:
+            return "融合失败: 输入图层没有有效几何"
         if group_by:
             result = gdf.dissolve(by=group_by, aggfunc="first", dropna=False).reset_index()
-            result_name = f"{name}_按{group_by}融合"
+            base_result_name = f"{name}_按{group_by}融合"
         else:
-            result = gpd.GeoDataFrame({"geometry": [gdf.union_all()]}, geometry="geometry", crs="EPSG:4326")
-            result_name = f"{name}_融合"
-        _gdf_to_layer(result, result_name)
-        return f"融合完成：{len(result)} 个要素，已加载到地图"
+            unioned = gdf.union_all()
+            if unioned is None or unioned.is_empty:
+                return "融合失败: 融合结果为空几何"
+            result = gpd.GeoDataFrame({"geometry": [unioned]}, geometry="geometry", crs=gdf.crs or "EPSG:4326")
+            base_result_name = f"{name}_融合"
+        if result.empty:
+            return "融合失败: 融合结果为空"
+        with _state_lock:
+            result_name = _disambiguate_layer_name(base_result_name)
+            _gdf_to_layer(result, result_name)
+        _note = robust_note(rstats, {"tier": "fast"})
+        return f"融合完成：{len(result)} 个要素，图层「{result_name}」已加载到地图{_note}"
     except Exception as e:
         return f"融合失败: {str(e)[:300]}"
 
@@ -1795,9 +1834,10 @@ def spatial_voronoi(layer_name: str) -> str:
         ).to_crs("EPSG:4326")
         if result.empty:
             return "错误：泰森多边形生成失败"
-        result_name = f"{name}_泰森"
-        _gdf_to_layer(result, result_name)
-        return f"已生成 {len(result)} 个泰森多边形，已加载到地图"
+        with _state_lock:
+            result_name = _disambiguate_layer_name(f"{name}_泰森")
+            _gdf_to_layer(result, result_name)
+        return f"已生成 {len(result)} 个泰森多边形，图层「{result_name}」已加载到地图"
     except Exception as e:
         return f"泰森多边形失败: {str(e)[:300]}"
 
@@ -2554,8 +2594,9 @@ def spatial_select_by_attribute(layer_name: str, field: str, operator: str, valu
         if result.empty:
             return f"没有满足条件（{field} {operator} {value}）的要素"
 
-        result_name = f"{name}_按{field}{operator}{value}"
-        _gdf_to_layer(result, result_name)
+        with _state_lock:
+            result_name = _disambiguate_layer_name(f"{name}_按{field}{operator}{value}")
+            _gdf_to_layer(result, result_name)
         return (f"按属性条件（{field} {operator} {value}）选择了 {len(result)}/{len(gdf)} 个要素，"
                 f"已加载到地图：{result_name}")
     except Exception as e:
@@ -3219,7 +3260,10 @@ def points_to_line(layer_name: str, group_field: str, order_field: str = "", clo
         with _state_lock:
             out_name = _disambiguate_layer_name(f"{name}_点转线")
             _gdf_to_layer(out, out_name)
-        return f"点转线完成：生成 {len(out)} 条线，跳过 {skipped} 个点不足 2 的分组，结果图层「{out_name}」已上图"
+        message = f"点转线完成：生成 {len(out)} 条线，跳过 {skipped} 个点不足 2 的分组，结果图层「{out_name}」已上图"
+        if skipped:
+            message += "\n" + _stats_summary("points_to_line", {"skipped_count": skipped})
+        return message
     except Exception as e:
         return f"点转线失败: {str(e)[:300]}"
 
@@ -3825,11 +3869,12 @@ def directional_distribution(layer_name: str, group_field: str = "", weight_fiel
             reason = "；".join(skipped) if skipped else "没有可用分组"
             return f"错误：标准差椭圆未生成：没有任何分组能构成有效椭圆（{reason}）"
         ell = gpd.GeoDataFrame(attrs, geometry=polys, crs=crs_m).to_crs("EPSG:4326")
-        result_name = f"{name}_标准差椭圆"
-        _gdf_to_layer(ell, result_name)
+        with _state_lock:
+            result_name = _disambiguate_layer_name(f"{name}_标准差椭圆")
+            _gdf_to_layer(ell, result_name)
         summary = _stats_summary("directional_distribution", {
             "layer": name, "layer_out": result_name, "ellipses": len(ell), "std_deviations": mults,
-            "skipped_groups": skipped,
+            "skipped_groups": skipped, "skipped_count": len(skipped),
         })
         skip_txt = ("\n- 已跳过分组：" + "；".join(skipped)) if skipped else ""
         return (f"方向分布（标准差椭圆）完成，结果图层「{result_name}」已加载到地图：\n"
@@ -3866,13 +3911,22 @@ def central_tendency(layer_name: str, weight_field: str = "") -> str:
         mean_y = float((ww * coords[:, 1]).sum() / wsum)
         median_x, median_y = _geometric_median(coords, ww)
         med_x, med_y = float(median_x), float(median_y)
-        D = cdist(coords, coords)
-        total_dist = D.sum(axis=1)
+        # Exact row sums and nearest neighbours share each float64 block.
+        # Exclude only the diagonal: distinct coincident features still have distance zero.
+        block_rows = max(1, (16 * 1024**2) // (8 * n))
+        total_dist = np.empty(n)
+        nearest = np.empty(n)
+        for start in range(0, n, block_rows):
+            stop = min(n, start + block_rows)
+            block = cdist(coords[start:stop], coords)
+            total_dist[start:stop] = block.sum(axis=1)
+            np.fill_diagonal(block[:, start:stop], np.inf)
+            nearest[start:stop] = block.min(axis=1)
+            del block
         center_idx = int(np.argmin(total_dist))
         sx = float(np.sqrt((ww * (coords[:, 0] - mean_x) ** 2).sum() / wsum))
         sy = float(np.sqrt((ww * (coords[:, 1] - mean_y) ** 2).sum() / wsum))
         std_dist = float(np.sqrt(sx ** 2 + sy ** 2))
-        nearest = np.where(~np.eye(n, dtype=bool), D, np.inf).min(axis=1)
         obs_mean = float(nearest.mean())
         minx, miny, maxx, maxy = [float(v) for v in gdf_metric.total_bounds]
         b_w, b_h = (maxx - minx), (maxy - miny)

@@ -6,6 +6,15 @@ An open-source GIS workbench that brings manual spatial tools, AI-assisted workf
 
 The competition walkthrough is Mandarin-first for domestic review, with the English interface available as a switchable edition. See the [English demo runbook](docs/competition/demo-runbook.en.md) and the [portable sample project](frontend/samples/GIS-WorkTable-Competition-Demo.giswork).
 
+## Recent maintenance (2026-12-14)
+
+This round completed a cross-stack pass covering raster export, repeated-run layer preservation, execution-status propagation, and live server startup checks:
+
+- **GeoTIFF raster export:** `export_layer` now supports `format='geotiff'` (aliases `tif` and `tiff`) for raster layers with source GeoTIFF files, verifies readability via `rasterio`, registers outputs in the artifact ledger, and expands export failure detection markers.
+- **Preserved outputs & geometry robustness:** repeated calls to `spatial_union`, `spatial_centroid`, `spatial_dissolve`, `spatial_voronoi`, `spatial_select_by_attribute`, `directional_distribution`, `extract_contours`, and `least_cost_path` preserve existing layers under disambiguated names; `spatial_dissolve` repairs invalid geometries and rejects empty inputs; `central_tendency` computes distance matrices in memory-bounded blocks.
+- **Partial & error status propagation:** chunked overlay failures, skipped statistical groups, `graph.py`, and frontend `chat.js` / `execution_cards.js` now propagate `partial` and `error` execution states consistently to task records and execution cards.
+- **Verification limits:** local multi-module backend regressions, the 5-layer test suite, full frontend/desktop unit suites, and a local loopback FastAPI boot smoke check passed; public remote data tests, live LLM calls, and packaged Electron UI walkthroughs were not run. See the [module scan log](docs/validation/module-scan-progress.md) for exact evidence and scope.
+
 ## Recent maintenance (2026-11-17)
 
 This round focused on backend test isolation and resource-sensitive regressions:

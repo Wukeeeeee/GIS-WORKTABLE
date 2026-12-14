@@ -4,7 +4,16 @@
 
 ## [Unreleased]
 
+#### Added
+
+- `export_layer` 新增栅格 GeoTIFF 导出支持（`format='geotiff'` / `tif` / `tiff`），保留原始源文件并在导出后用 `rasterio` 校验尺寸、波段、CRS 与数据类型后登记产物台账。
+
 #### Fixed
+
+- 补全 `export_layer` 失败返回值识别标记，涵盖各类格式导出失败、预览栅格缺源文件以及矢量/栅格格式不匹配场景。
+- 修复 `spatial_union`、`spatial_centroid`、`spatial_dissolve`、`spatial_voronoi`、`spatial_select_by_attribute`、`directional_distribution`、`extract_contours` 与 `least_cost_path` 重复执行时覆盖既有同名图层的问题；为 `spatial_dissolve` 补充无效几何修复与空几何拦截。
+- 修复分批空间叠置部分失败、统计分组跳过及执行异常未正确传递 `partial` / `error` 状态到后端流式收尾与前端执行卡片的问题；分批缓冲存在失败批次时不再产出不完整结果图层。
+- 优化 `central_tendency` 距离计算为分块矩阵求和与最近邻提取，降低大样本下的峰值内存占用。
 
 - 声明 FastAPI 文件上传接口所需的 `python-multipart` 运行时依赖，避免干净环境安装项目依赖后后端启动失败。
 - 修复分级字段仅含单一有效数值时忽略面填充透明度的问题。

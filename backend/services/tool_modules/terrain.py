@@ -56,10 +56,12 @@ from backend.services.tool_modules.raster import (
     record_tool_artifact,
 )
 from backend.services.tool_modules.runtime import (
+    _disambiguate_layer_name,
     _pending_images,
     _pending_layer_ops,
     _push_layer,
     _register_layer,
+    _state_lock,
     get_temp_output_dir,
     init_temp_dir,
 )
@@ -949,13 +951,16 @@ def extract_contours(layer_name: str, interval: float = 0) -> str:
                     "geometry": {"type": "LineString", "coordinates": coords},
                     "properties": {"elevation": round(float(level), 1)}
                 })
-        name = f"{layer_name}_contour"
+        if not features:
+            return "等高线提取失败: 当前等高距未生成有效等高线"
         fc = {"type": "FeatureCollection", "features": features}
         # 必须走统一的推送/注册接口：_push_layer 生成 {"geojson":...} 供前端渲染，
         # _register_layer 写入 geojson/feature_count/geometry_types/bbox 供后续工具读取。
         # 原实现手写 {"type","name"} 既缺 geojson（前端不渲染），也导致 _layer_to_gdf 报"图层为空"。
-        _push_layer(name, fc)
-        _register_layer(name, fc)
+        with _state_lock:
+            name = _disambiguate_layer_name(f"{layer_name}_contour")
+            _push_layer(name, fc)
+            _register_layer(name, fc)
         return f"已提取 {len(features)} 条等高线（等高距 {interval:.1f}m），生成图层 '{name}'"
     except ImportError as e:
         return f"错误：等高线提取需要依赖库: {str(e)[:200]}，请安装: pip install scikit-image"

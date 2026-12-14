@@ -6,6 +6,31 @@ from backend.services import tools
 from backend.services.tool_modules import network, runtime, vector
 
 
+pytestmark = pytest.mark.usefixtures("isolated_tool_runtime")
+
+
+def test_runtime_isolator_restores_state_after_request_reset(tmp_path, tool_runtime_isolator):
+    registry, pending_ops = runtime._registered_layers, runtime._pending_layer_ops
+    registry["outside-sentinel"] = {"sentinel": True}
+    pending_ops.append({"action": "outside-sentinel"})
+    runtime.set_current_task("outside-runtime-state-task")
+
+    patcher = pytest.MonkeyPatch()
+    try:
+        tool_runtime_isolator(patcher, tmp_path / "nested-runtime")
+        assert runtime._registered_layers is not registry
+        assert runtime._pending_layer_ops is not pending_ops
+        tools.reset_state()
+    finally:
+        patcher.undo()
+
+    assert runtime._registered_layers is registry
+    assert registry["outside-sentinel"] == {"sentinel": True}
+    assert runtime._pending_layer_ops is pending_ops
+    assert pending_ops[-1] == {"action": "outside-sentinel"}
+    assert runtime.get_current_task_id() == "outside-runtime-state-task"
+
+
 def test_clear_layers_emits_one_clear_event(monkeypatch):
     monkeypatch.setattr(tools, "_registered_layers", {})
     monkeypatch.setattr(tools, "_pending_layers", [])

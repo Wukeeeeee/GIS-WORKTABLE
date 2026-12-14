@@ -58,9 +58,13 @@ def export_pdf_impl(
 def export_layer_impl(
     layer_name: str, format: str = "geojson", *, registered_layers,
     safe_layer_export_stem, output_dir_getter, record_tool_artifact,
-    geojson_to_export_gdf,
+    geojson_to_export_gdf, raster_source_finder=None,
 ) -> str:
-    """导出指定矢量图层并提供下载链接。format 可选 geojson、shp、gpkg、csv、csv_xy；csv 只导出属性，csv_xy 导出属性及经纬度且仅支持 Point 要素。栅格图层当前不支持此导出工具。"""
+    """导出指定矢量或栅格图层并提供下载链接。"""
+    fmt = str(format or "geojson").strip().lower().lstrip(".")
+    if fmt in {"tif", "tiff"}:
+        fmt = "geotiff"
+
     info = registered_layers.get(layer_name)
     if not info:
         matches = [n for n in registered_layers.keys() if layer_name in n]
@@ -72,14 +76,65 @@ def export_layer_impl(
         else:
             return f"未找到图层「{layer_name}」，当前图层：{', '.join(registered_layers.keys()) or '无'}"
 
-    if isinstance(info.get("raster"), dict):
-        return f"图层「{layer_name}」是栅格图层；当前 export_layer 仅支持矢量导出格式"
+    safe_name = safe_layer_export_stem(layer_name)
+    is_raster = isinstance(info.get("raster"), dict)
+    if is_raster:
+        if fmt == "geotiff":
+            path = None
+            try:
+                import datetime
+                import shutil
+                import rasterio
+
+                src_path = info.get("raster_source_path")
+                if (not src_path or not os.path.isfile(src_path)) and callable(raster_source_finder):
+                    src_path = raster_source_finder(layer_name)
+                if not src_path or not os.path.isfile(src_path):
+                    return f"GeoTIFF导出失败: 图层「{layer_name}」缺少原始 GeoTIFF 源文件（仅含预览图像），无法导出"
+
+                ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                fname = f"{safe_name}_{ts}_{uuid.uuid4().hex}.tif"
+                _output_dir = output_dir_getter()
+                path = os.path.join(_output_dir, fname)
+                shutil.copy2(src_path, path)
+
+                _verr = []
+                width = height = count = 0
+                crs_text = "未声明"
+                dtype = ""
+                if not os.path.exists(path):
+                    _verr.append("文件未生成")
+                elif os.path.getsize(path) <= 0:
+                    _verr.append("文件为空")
+                else:
+                    try:
+                        with rasterio.open(path) as src:
+                            width, height, count = src.width, src.height, src.count
+                            if width <= 0 or height <= 0 or count <= 0:
+                                _verr.append("栅格尺寸或波段无效")
+                            crs_text = str(src.crs) if src.crs else "未声明"
+                            dtype = str(src.dtypes[0]) if src.dtypes else "unknown"
+                    except Exception as _ve:
+                        _verr.append(f"无法重新读取:{_ve}")
+                if _verr:
+                    _remove_unverified_output(path, _verr, "GeoTIFF")
+                    return "GeoTIFF导出验证失败: " + "; ".join(_verr)
+                record_tool_artifact(fname, path, artifact_type="raster")
+                return f"GeoTIFF栅格已生成：/output/{fname}（{width}×{height}，{count}波段，{dtype}，CRS: {crs_text}）"
+            except Exception as e:
+                return f"GeoTIFF导出失败: {str(e)[:200]}{_cleanup_failure_suffix(path, 'GeoTIFF')}"
+        if fmt in {"geojson", "shp", "gpkg", "csv", "csv_xy"}:
+            return f"图层「{layer_name}」是栅格图层；当前格式仅支持矢量导出，栅格导出请使用 format='geotiff'"
+        return f"不支持的格式: {format}，可选 geojson / shp / gpkg / csv / csv_xy / geotiff"
+
+    if fmt == "geotiff":
+        return f"图层「{layer_name}」是矢量图层；geotiff 仅支持栅格图层导出，矢量请使用 geojson / shp / gpkg / csv / csv_xy"
+
     geojson = info.get("geojson")
     if not isinstance(geojson, dict) or not isinstance(geojson.get("features"), list):
         return f"图层「{layer_name}」的矢量数据无效，无法导出"
-    safe_name = safe_layer_export_stem(layer_name)
 
-    if format == "geojson":
+    if fmt == "geojson":
         path = None
         try:
             # 直接保存 GeoJSON
@@ -118,7 +173,7 @@ def export_layer_impl(
         except Exception as e:
             return f"GeoJSON导出失败: {str(e)[:200]}{_cleanup_failure_suffix(path, 'GeoJSON')}"
 
-    elif format == "shp":
+    elif fmt == "shp":
         # 用 geopandas 转 Shapefile 并打包 zip
         zip_path = None
         try:
@@ -206,7 +261,7 @@ def export_layer_impl(
                     )
             return f"SHP 导出失败: {str(e)[:200]}"
 
-    elif format == "gpkg":
+    elif fmt == "gpkg":
         path = None
         try:
             import geopandas as gpd
@@ -248,7 +303,7 @@ def export_layer_impl(
         except Exception as e:
             return f"GPKG 导出失败: {str(e)[:200]}{_cleanup_failure_suffix(path, 'GPKG')}"
 
-    elif format == "csv":
+    elif fmt == "csv":
         path = None
         try:
             import geopandas as gpd
@@ -293,7 +348,7 @@ def export_layer_impl(
         except Exception as e:
             return f"CSV 导出失败: {str(e)[:200]}{_cleanup_failure_suffix(path, 'CSV')}"
 
-    elif format == "csv_xy":
+    elif fmt == "csv_xy":
         path = None
         try:
             import geopandas as gpd
@@ -357,4 +412,4 @@ def export_layer_impl(
         except Exception as e:
             return f"CSV 导出失败: {str(e)[:200]}{_cleanup_failure_suffix(path, 'CSV')}"
 
-    return f"不支持的格式: {format}，可选 geojson / shp / gpkg / csv / csv_xy"
+    return f"不支持的格式: {format}，可选 geojson / shp / gpkg / csv / csv_xy / geotiff"

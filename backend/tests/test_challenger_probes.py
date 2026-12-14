@@ -16,20 +16,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.services import task_manager
 
-
-@pytest.fixture(autouse=True)
-def isolate_task_storage(tmp_path, monkeypatch):
-    """Keep probe task files and in-memory state isolated from real user tasks."""
-    task_root = tmp_path / "tasks"
-    task_root.mkdir()
-    monkeypatch.setattr(task_manager, "_BASE_DIR", str(task_root))
-    with task_manager._lock:
-        monkeypatch.setattr(task_manager, "_tasks", {})
-        monkeypatch.setattr(task_manager, "_session_active", {})
-    yield
-    with task_manager._lock:
-        task_manager._tasks.clear()
-        task_manager._session_active.clear()
+pytestmark = pytest.mark.usefixtures("isolated_tool_runtime")
 
 
 # =======================================================================

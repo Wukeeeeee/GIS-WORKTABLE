@@ -163,6 +163,7 @@ def test_controlled_stream_events_correlate_parallel_calls_and_apply_map_delta(m
     from backend.services import graph
     from backend.services.llm_config import LLMConfig
 
+    monkeypatch.setattr(graph, "GRAPH_TOOL_OUT_MAX_CHARS", 1250)
     # Keep the SSE contract test independent from the local encrypted task store.
     monkeypatch.setattr(graph.task_manager, "find_or_create_task", lambda *_args, **_kwargs: "sse-test-task")
 
@@ -223,6 +224,8 @@ def test_controlled_stream_events_correlate_parallel_calls_and_apply_map_delta(m
     assert ends[0]["step_id"] == starts[0]["step_id"]
     assert json.loads(starts[0]["input"]) == {"query": "New York weather"}
     assert ends[1]["has_warning"] is True
+    assert ends[1]["status"] == "partial"
+    assert next(e for e in events if e.get("type") == "done")["execution_status"] == "partial"
     with pytest.raises(ValueError):
         json.loads(ends[1]["output"])
     page_start = next(event for event in starts if event["tool_call_id"] == "read-1")

@@ -30,21 +30,7 @@ from backend.services.tools import (
     save_code, get_latest_code, register_artifact, log_execution,
 )
 
-
-@pytest.fixture(autouse=True)
-def isolated_task_dir(tmp_path, monkeypatch):
-    """把 task_manager 的存储目录指到临时目录，避免污染仓库。"""
-    test_dir = str(tmp_path / "tasks")
-    monkeypatch.setattr(task_manager, "_BASE_DIR", test_dir)
-    # Swap the process caches instead of clearing shared state; monkeypatch
-    # restores the original mappings after the test.
-    with task_manager._lock:
-        monkeypatch.setattr(task_manager, "_tasks", {})
-        monkeypatch.setattr(task_manager, "_session_active", {})
-    yield
-    with task_manager._lock:
-        task_manager._tasks.clear()
-        task_manager._session_active.clear()
+pytestmark = pytest.mark.usefixtures("isolated_tool_runtime")
 
 
 # ============================================================
@@ -124,7 +110,7 @@ def test_failed_latest_write_does_not_expose_an_uncommitted_code_version(monkeyp
 def test_task_directory_rejects_a_resolved_symlink_escape(tmp_path, monkeypatch):
     base = tmp_path / "tasks"
     outside = tmp_path / "outside"
-    base.mkdir()
+    base.mkdir(exist_ok=True)
     outside.mkdir()
     monkeypatch.setattr(task_manager, "_BASE_DIR", str(base))
     linked = base / "linked-task"

@@ -8,7 +8,7 @@
   - knn 必须在投影坐标上做，否则极区样例会选错邻居。
 """
 
-import sys, os, json, math, threading
+import sys, os, json, math
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import numpy as np
@@ -43,65 +43,45 @@ def _haversine(p1, p2):
     return HAVERSINE_R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
-def _isolate_stats_gap_runtime(monkeypatch, tmp_path):
-    from backend.services.tool_modules import runtime
-
+def _isolate_stats_gap_runtime(monkeypatch, tmp_path, tool_runtime_isolator):
+    tool_runtime_isolator(monkeypatch, tmp_path / "runtime-state")
     output_dir = str(tmp_path)
-    isolated_runtime = {
-        "_registered_layers": {},
-        "_pending_layers": [],
-        "_pending_layer_ops": [],
-        "_pending_images": [],
-        "_pending_qa_warnings": [],
-        "_pending_aoi_suggestions": {},
-        "_pending_heatmap": {"latest": None},
-        "_clear_layers_flag": False,
-        "_current_amap_key": "",
-        "_search_call_count": 0,
-        "_domain_fail": {},
-        "_search_cache": {},
-        "_search_last_hit": {},
-        "_exec_call_count": 0,
-        "_exec_log": [],
-        "_temp_output_dir": output_dir,
-        "_workspace_dir": str(tmp_path / "workspace"),
-        "_raster_output_scope": threading.local(),
-        "_active_project_id": None,
-        "_current_task_id": "",
-        "_last_user_message": "",
-        "_current_run_id": "",
-        "_conversation_context": "",
-        "_session_locks": {},
-    }
-    for path in (output_dir, os.path.join(output_dir, "output"), isolated_runtime["_workspace_dir"]):
+    workspace_dir = str(tmp_path / "workspace")
+    for path in (os.path.join(output_dir, "output"), workspace_dir):
         os.makedirs(path, exist_ok=True)
-    with runtime._state_lock, runtime._session_locks_guard:
-        for name, value in isolated_runtime.items():
-            monkeypatch.setattr(T, name, value)
-    monkeypatch.setattr(sys.modules[__name__], "_registered_layers", isolated_runtime["_registered_layers"])
+    monkeypatch.setattr(T, "_temp_output_dir", output_dir)
+    monkeypatch.setattr(T, "_workspace_dir", workspace_dir)
 
 
 @pytest.fixture(autouse=True)
-def _clean(tmp_path, monkeypatch):
-    _isolate_stats_gap_runtime(monkeypatch, tmp_path)
-    reset_state()
+def _clean(tmp_path, monkeypatch, tool_runtime_isolator):
+    _isolate_stats_gap_runtime(monkeypatch, tmp_path, tool_runtime_isolator)
     yield
-    reset_state()
 
 
-def test_stats_gap_fixture_restores_existing_runtime_state(tmp_path):
+def test_stats_gap_fixture_restores_existing_runtime_state(
+    tmp_path, tool_runtime_isolator, monkeypatch
+):
     from backend.services.tool_modules import runtime
+    from backend.services import task_manager
 
     registry, pending_ops = runtime._registered_layers, runtime._pending_layer_ops
+    tasks, active_sessions = task_manager._tasks, task_manager._session_active
+    monkeypatch.setitem(tasks, "outside-task-sentinel", {"status": "preserve"})
+    monkeypatch.setitem(active_sessions, "outside-session-sentinel", "outside-task-sentinel")
     registry["outside-sentinel"] = {"sentinel": True}
     pending_ops.append({"action": "outside-sentinel"})
     runtime.set_current_task("outside-stats-gap-task-context")
 
     patcher = pytest.MonkeyPatch()
     try:
-        _isolate_stats_gap_runtime(patcher, tmp_path)
+        _isolate_stats_gap_runtime(patcher, tmp_path, tool_runtime_isolator)
         assert runtime._registered_layers is not registry
         assert runtime._pending_layer_ops is not pending_ops
+        assert task_manager._tasks is not tasks
+        assert task_manager._session_active is not active_sessions
+        assert task_manager._tasks == {}
+        assert task_manager._session_active == {}
         assert T._registered_layers is runtime._registered_layers
         assert sys.modules[__name__]._registered_layers is runtime._registered_layers
     finally:
@@ -111,6 +91,10 @@ def test_stats_gap_fixture_restores_existing_runtime_state(tmp_path):
     assert registry["outside-sentinel"]["sentinel"]
     assert runtime._pending_layer_ops is pending_ops
     assert pending_ops[-1]["action"] == "outside-sentinel"
+    assert task_manager._tasks is tasks
+    assert task_manager._session_active is active_sessions
+    assert tasks["outside-task-sentinel"] == {"status": "preserve"}
+    assert active_sessions["outside-session-sentinel"] == "outside-task-sentinel"
     assert runtime.get_current_task_id() == "outside-stats-gap-task-context"
 
 
@@ -283,6 +267,30 @@ def _square_at(lon0, lat0, d=0.001):
 
 
 class TestCentralTendency:
+    def test_bounded_distance_blocks(self, monkeypatch):
+        from scipy.spatial import distance
+        # Guard allocation before cdist, even on the old implementation.
+        n = 2051
+        _setup("many", _fc([_pt(110 + i * .00001, 30) for i in range(n)]))
+        original = distance.cdist
+        sizes = []
+        def bounded(a, b, *args, **kwargs):
+            sizes.append(len(a) * len(b) * 8)
+            if sizes[-1] > 16 * 1024**2:
+                raise AssertionError("distance block exceeds 16 MiB")
+            return original(a, b, *args, **kwargs)
+        monkeypatch.setattr(distance, "cdist", bounded)
+        result = T.central_tendency.invoke({"layer_name": "many"})
+        assert _summary(result)["n"] == n
+        assert _summary(result)["ann_observed_mean_m"] > 0
+        assert "第 1026 个要素" in result
+
+    def test_duplicate_points_remain_neighbours(self):
+        _setup("same", _fc([_pt(110, 30), _pt(110, 30)]))
+        result = T.central_tendency.invoke({"layer_name": "same"})
+        assert _summary(result)["ann_observed_mean_m"] == 0
+        assert "第 1 个要素" in result
+
     def test_mean_center_matches_projected_midpoint(self):
         """对称方块：平均中心应等于方块中心（在投影坐标下独立复核）。"""
         lon0, lat0, d = 113.0, 23.0, 0.001
@@ -457,6 +465,9 @@ class TestDirectionalDistribution:
         _setup("mix", _fc(pts))
         r = T.directional_distribution.invoke({"layer_name": "mix", "group_field": "g"})
         assert "跳过" in r and "A" in r, r
+        from backend.services.graph import _stream_tool_warning
+        assert _stream_tool_warning(r)
+        assert _summary(r)["skipped_count"] == 1
         names = [n for n in _registered_layers if "标准差椭圆" in n]
         assert names, "非退化组 B 仍应生成椭圆"
         groups = {f["properties"]["group"] for f in _registered_layers[names[0]]["geojson"]["features"]}

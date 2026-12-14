@@ -23,6 +23,17 @@
 
 已验证的操作及未验证范围见 [工具验证记录](docs/tool-validation.md)，近期改动见 [更新日志](CHANGELOG.md)。
 
+## 近期维护（2026-12-14）
+
+本轮完成一轮跨前后端的功能补齐、状态传递修复与启动复验：
+
+| 范围 | 维护与验证 |
+| --- | --- |
+| 栅格 GeoTIFF 导出 | `export_layer` 新增 `format='geotiff'`（兼容 `tif` / `tiff`），校验原始 GeoTIFF 源文件、`rasterio` 重读元数据并登记产物台账；补充完整导出失败识别标记。 |
+| 重复结果与几何健壮性 | `spatial_union`、`spatial_centroid`、`spatial_dissolve`、`spatial_voronoi`、`spatial_select_by_attribute`、`directional_distribution`、`extract_contours` 与 `least_cost_path` 重复执行保留既有图层；`spatial_dissolve` 增加无效几何修复与空几何拦截；`central_tendency` 改用分块距离矩阵控制内存。 |
+| 执行状态与前端卡片 | 分批叠置失败、统计跳过分组、`graph.py` 与前端 `chat.js` / `execution_cards.js` 打通 `partial` 与 `error` 状态展示，避免带警告轮次在执行卡片上误显示为完全成功。 |
+| 验证边界 | 本地 21 模块后端回归、5 层分层回归、全量前端与桌面端单测及 FastAPI 本地回环启动冒烟通过；公网遥感测试、真实大模型在线调用与完整打包桌面界面未在本轮运行。详情见[模块扫描进度](docs/validation/module-scan-progress.md)。 |
+
 ## 近期维护（2026-11-17）
 
 本轮重点收敛后端测试隔离与资源敏感回归：

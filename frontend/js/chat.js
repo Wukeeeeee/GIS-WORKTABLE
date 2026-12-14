@@ -1147,7 +1147,8 @@ function scrollMessages() {
         var _executionStatus = result.execution_status || 'success';
         var taskUpdate = {
           privacyMode: result.privacy_mode === true,
-          status: _executionStatus === 'timeout' ? 'failed'
+          status: ['timeout', 'error', 'failed'].includes(_executionStatus) ? 'failed'
+            : _executionStatus === 'partial' ? 'partial'
             : _executionStatus === 'cancelled' ? 'cancelled' : 'success',
         };
         // 收集结果图层信息
@@ -2025,6 +2026,10 @@ function scrollMessages() {
         var _cardOutcome;
         if (result.execution_status === 'timeout') {
           _cardOutcome = executionCards.finish('interrupted', '等待时限已到；后台调用可能仍在执行，请检查工作区后再重试');
+        } else if (['error', 'failed'].includes(result.execution_status)) {
+          _cardOutcome = executionCards.finish('failed', '任务执行失败');
+        } else if (result.execution_status === 'partial') {
+          _cardOutcome = executionCards.finish('partial', '部分步骤存在警告或跳过项');
         } else if (result.execution_status === 'cancelled') {
           _cardOutcome = executionCards.finish('cancelled', '后端已取消当前任务');
         } else {

@@ -4278,3 +4278,38 @@
 - **改动：**在 `README.md` 和 `README.en.md` 顶部增加本轮测试隔离与资源敏感回归摘要，注明共享 runtime/task-manager 隔离、当前有界组合未复现历史错误，以及远端 opt-in 和全后端测试仍未覆盖的边界。README 不固定易过期的测试计数，详细实测结果链接到本文件。
 - **验证：**人工复核中英文表述与本文件 2026-11-17 实测记录一致；检查内部进度文档链接存在，`git diff --check` 通过。此为文档改动，未重跑测试。
 - **边界：**本次 README 摘要不把“未复现”表述为历史根因已修复；未改代码或执行外部服务。
+
+### 2026-11-17 将 swipe-history 测试接入共享 runtime 隔离器
+
+- **问题与最小复现：**`test_swipe_history.py` 的局部 runtime 状态表没有替换 `_session_locks` 与 `_raster_output_scope`。扩展嵌套 fixture sentinel 后，单测在断言 `_session_locks` 应为独立对象时失败，证实该模块隔离时仍持有进程共享锁字典。
+- **改动：**复用公共 `tool_runtime_isolator`，把共享 runtime/task-manager 状态置于 `<tmp_path>/runtime-state`；继续将工具输出根保持为原 `<tmp_path>`、workspace 保持原路径约定，并仅对 history-service 缓存和路径做局部隔离。移除 autouse fixture 前后对隔离 runtime 的重复 `reset_state()` 与 registry 原地清理；用例内部模拟各自运行轮次的显式 reset 保留。嵌套 sentinel 新增 `_session_locks`、`_raster_output_scope` 替换及撤销恢复断言。
+- **验证：**`python -m pytest backend/tests/test_swipe_history.py backend/tests/test_tool_modules_compat.py -q -ra --tb=short -p no:cacheprovider`：**68 passed**；`git diff --check` 通过。history 文件路径重定向到用例 `tmp_path`，源文件未发现网络请求调用。
+- **边界与下一步：**验证仅覆盖 swipe-history 与共享兼容测试；其它尚未迁移的 runtime/history/task-manager 测试仍需按模块审计。未访问外部服务、真实历史缓存、用户数据或凭据；未提交、推送或部署。
+
+### 2026-11-17 隔离工具 runtime 状态语义测试中的请求重置
+
+- **问题与最小复现：**`test_tool_runtime_state.py` 没有模块级 runtime 隔离；其中多个用例直接调用 `reset_state()`。在目标 `test_request_reset_restarts_python_execution_sequence` 前注入 pending-op 与 task-context sentinel，测试虽通过，但 teardown 后两者分别为 `pending_op_preserved=False`、`task_context_preserved=False`，确认测试重置会清除进程共享状态。
+- **改动：**为模块声明使用共享 `isolated_tool_runtime`，使请求重置语义测试只清理每例隔离状态；新增嵌套隔离 sentinel，在内层调用 `reset_state()` 后检查外层 registry、pending-op 引用和值及 task context 均可恢复。测试仍覆盖重置后 fetch/exec/search 预算与输出目录行为。
+- **验证：**`python -m pytest backend/tests/test_tool_runtime_state.py backend/tests/test_tool_modules_compat.py -q -ra --tb=short -p no:cacheprovider`：**55 passed**；再与 swipe-history 合并运行 `python -m pytest backend/tests/test_swipe_history.py backend/tests/test_tool_runtime_state.py backend/tests/test_tool_modules_compat.py -q -ra --tb=short -p no:cacheprovider`：**77 passed**。fetch 调用被 monkeypatch、search 使用本地缓存值；栅格查找在 `tmp_path` 构造路径，不触碰外部服务或用户文件。
+- **边界与下一步：**仅覆盖 runtime 状态语义模块及兼容回归；其它尚未迁移的 runtime/history/task-manager fixture 仍需逐项审计。未访问公网、真实缓存、凭据或持久用户数据；未提交、推送或部署。
+
+### 2026-11-17 将 stats-gap 测试接入共享 runtime/task-manager 隔离器
+
+- **问题与最小复现：**`test_stats_gap_tools.py` 的自建 runtime 状态表替换了 registry、pending queues、缓存、上下文与输出目录，但未隔离 task-manager 的 `_tasks` / `_session_active`。扩展现有 nested sentinel 后，在调用 `_isolate_stats_gap_runtime` 时 `_tasks` 仍是原对象，目标 sentinel 测试失败，证明该 fixture 的隔离范围不覆盖任务缓存。
+- **改动：**切换为公共 `tool_runtime_isolator`，把共享 runtime/task-manager 状态置于 `<tmp_path>/runtime-state`；维持 `_temp_output_dir=<tmp_path>`，并继续创建该套件依赖的 `<tmp_path>/output` 与 workspace 目录。删除重复 runtime 字段表与 autouse 前后 reset；保留测试体内用于测试请求/算法轮次的显式 `reset_state()`。sentinel 现在验证 task-manager 两个映射以及 runtime 状态在内层 reset 后替换和恢复。
+- **验证：**`python -m pytest backend/tests/test_stats_gap_tools.py backend/tests/test_tool_modules_compat.py -q -ra --tb=short -p no:cacheprovider`：**84 passed**；再与 swipe-history、runtime-state 和兼容模块合并：**115 passed**。OD 成本矩阵测试使用本地合成网络 GeoJSON，未请求 OSM 或其它外部服务。
+- **边界与下一步：**仅覆盖 stats-gap、swipe-history、runtime-state 与兼容模块；其余未迁移 fixture 和全后端验证仍未完成。未访问外部服务、真实缓存、凭据或用户数据；未提交、推送或部署。
+
+
+### 2026-12-14 功能补齐（GeoTIFF 导出）、重复结果保护、部分成功状态透传与本地启动复验
+
+- **GeoTIFF 栅格导出与失败标记：**在 `backend/services/tool_modules/io_export.py` 与 `backend/services/tools.py` 为 `export_layer` 新增 `format='geotiff'`（兼容 `tif`/`tiff`），复制原始 GeoTIFF 并通过 `rasterio` 复验宽高/波段/CRS 后调用 `record_tool_artifact` 写入产物台账；同时补全 `_TOOL_FAILURE_MARKERS["export_layer"]`，使矢量/栅格错配与各类格式校验失败均可被记录为工具失败。新增 `test_coverage_gap.py` 与 `test_export_layer_failure_feedback.py` 回归测试（修复前 5 项新增用例均失败，修复后 `116 passed`）。
+- **重复结果覆盖与几何修复：**在 `backend/services/tool_modules/vector.py`（`spatial_union`、`spatial_centroid`、`spatial_dissolve`、`spatial_voronoi`、`spatial_select_by_attribute`、`directional_distribution`）、`terrain.py`（`extract_contours`）与 `network.py`（`least_cost_path`）统一在 `_state_lock` 内执行 `_disambiguate_layer_name` 后注册，避免同参数二次运行静默覆盖既有图层；`spatial_dissolve` 接入 `repair_geometry` 修复自交面并拒绝仅含空几何的输入；`extract_contours` 对无有效等高线返回明确失败。新增 `test_spatial_result_consistency.py` 回归（修复前 8 项失败，修复后 `19 passed`）。
+- **部分成功与失败状态贯通：**保留并联动前期已完成的 `graph.py`、`vector.py`（分批叠置 `partial` 载荷、分批缓冲失败回退、`central_tendency` 分块距离矩阵）与 `chat.js` 改动；补齐 `frontend/js/execution_cards.js::finish('partial', ...)` 及 `frontend/js/chat.js` 对 `execution_status === 'partial'` 的收尾映射，避免跳过分组或部分成功场景在前端卡片仍显示为纯成功。新增 `execution_cards.test.cjs` 与 `chat_send_lifecycle.test.cjs` 回归（修复前 2 项失败，修复后 `75 passed`）。
+- **本地回归与启动冒烟结果：**
+  - 21 个相关后端模块（`GIS_WORKTABLE_RUN_REMOTE_TESTS=0`，`-p no:cacheprovider`）：**818 passed**（43.97s，含 2246 条已知库/坐标警告）。
+  - 五层分层回归（`scripts/run_layered_tests.py --mode regression`）：Layer 1–5 全部通过（11 + 3 + 4 + 4 + 2 = **24 passed**，29.69s）。
+  - 全量前端测试（`frontend/` 下 `node --test --test-concurrency=4 --test-reporter=spec`）：**459 passed, 0 failed**。
+  - 全量桌面端测试（`desktop/` 下 `node --test --test-reporter=spec tests/main.test.cjs`）：**29 passed, 0 failed**。
+  - 本地服务启动冒烟：临时启动 `uvicorn backend.main:app --host 127.0.0.1 --port 8019 --workers 1`，实测 `GET /api/health` 返回 HTTP 200（`{"status":"ok","service":"gis-worktable",...}`）、`GET /` 返回 HTTP 200（124,911 字节）、`GET /api/layers/names` 返回 HTTP 200（`{"names":[]}`），随后干净关闭临时进程。
+- **验证边界：**未运行需显式开启的公网 `remote` 测试、未调用真实在线大模型服务、未执行打包 Electron 桌面窗口界面操作。`.gitignore` 新增忽略 `/.agents/`，不上传本地代理辅助目录。

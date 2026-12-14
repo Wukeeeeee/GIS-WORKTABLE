@@ -21,3 +21,19 @@ def test_unsupported_export_format_is_reported_as_failure(monkeypatch, tmp_path)
     assert tools._tool_result_failed("export_layer", result)
     assert history[-1][2] is False
     assert list(tmp_path.iterdir()) == []
+
+
+def test_vector_export_of_raster_layer_is_reported_as_failure(monkeypatch, tmp_path):
+    history = []
+    monkeypatch.setattr(history_service, "record", lambda *args, **kwargs: history.append(args))
+    monkeypatch.setattr(tools, "_registered_layers", {"dem": {"raster": {"bounds": [0, 0, 1, 1]}}})
+    monkeypatch.setattr(tools, "_temp_output_dir", str(tmp_path))
+
+    result = next(tool for tool in tools.tools if tool.name == "export_layer").invoke({
+        "layer_name": "dem", "format": "geojson",
+    })
+
+    assert "栅格图层" in result
+    assert tools._tool_result_failed("export_layer", result)
+    assert history[-1][2] is False
+    assert list(tmp_path.iterdir()) == []

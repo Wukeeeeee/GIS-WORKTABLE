@@ -2339,7 +2339,7 @@ _geojson_to_export_gdf = _io_export.geojson_to_export_gdf
 
 @tool
 def export_layer(layer_name: str, format: str = "geojson") -> str:
-    """导出指定矢量图层并提供下载链接。format 可选 geojson、shp、gpkg、csv、csv_xy；csv 只导出属性，csv_xy 导出属性及经纬度且仅支持 Point 要素。栅格图层当前不支持此导出工具。"""
+    """导出指定矢量或栅格图层并提供下载链接。矢量支持 geojson、shp、gpkg、csv、csv_xy（csv 只导出属性，csv_xy 导出属性及经纬度且仅支持 Point 要素）；栅格支持 geotiff（别名 tif/tiff，需含原始 GeoTIFF 源文件）。"""
     return _io_export.export_layer_impl(
         layer_name,
         format,
@@ -2348,6 +2348,7 @@ def export_layer(layer_name: str, format: str = "geojson") -> str:
         output_dir_getter=get_temp_output_dir,
         record_tool_artifact=record_tool_artifact,
         geojson_to_export_gdf=_geojson_to_export_gdf,
+        raster_source_finder=_find_uploaded_tif,
     )
 
 # ============================================================
@@ -5256,7 +5257,15 @@ _TOOL_REGISTRY = {t.name: t for t in tools}
 _TOOL_FAILURE_MARKERS = {
     "query_spatial_sql": ("SQL 查询未通过:", "SQL 查询执行异常:"),
     "spatial_buffer": ("工具执行失败:", "缓冲区分析失败:", "找到多个匹配：", "未找到图层"),
-    "export_layer": ("工具执行失败:", "GeoJSON导出验证失败:", "找到多个匹配：", "未找到图层", "不支持的格式:"),
+    "export_layer": (
+        "工具执行失败:", "GeoJSON导出失败:", "GeoJSON导出验证失败:",
+        "GeoTIFF导出失败:", "GeoTIFF导出验证失败:",
+        "SHP 导出失败:", "SHP导出验证失败:",
+        "GPKG 导出失败:", "GPKG导出验证失败:",
+        "CSV 导出失败:", "CSV导出验证失败:",
+        "找到多个匹配：", "未找到图层", "不支持的格式:",
+        "图层「", "图层为空，无法导出", "CSV坐标导出仅支持 Point 点要素",
+    ),
     "datav_boundary": ("工具执行失败:", "找到多个匹配：", "未找到", "获取失败:", "查询失败:"),
     "get_layer_detail": ("未找到图层", "找到多个匹配："),
     "create_heatmap": ("图层 ", "热力图半径范围为", "没有点要素", "权重字段「", "没有可用于生成热力图的点",

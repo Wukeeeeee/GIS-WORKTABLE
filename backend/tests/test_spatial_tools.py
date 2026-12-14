@@ -241,6 +241,30 @@ class TestSpatialBuffer:
         r = spatial_buffer.invoke({"layer_name": "pts", "distance": 100, "unit": "m", "dissolve": True})
         assert "缓冲区" in r
 
+    def test_chunked_buffer_does_not_publish_partial_output(self, monkeypatch):
+        import geopandas as gpd
+        from backend.services import spatial_robust
+
+        source = {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"id": i},
+             "geometry": {"type": "Point", "coordinates": [i * 0.001, 0]}}
+            for i in range(2)
+        ]}
+        _setup("chunk_failure", source)
+        monkeypatch.setattr(spatial_robust, "estimate_tier", lambda _gdf: {"tier": "chunked"})
+        original_buffer = gpd.GeoSeries.buffer
+
+        def fail_second_batch(series, distance, *args, **kwargs):
+            if any(series.index == 1):
+                raise RuntimeError("simulated second chunk failure")
+            return original_buffer(series, distance, *args, **kwargs)
+
+        monkeypatch.setattr(gpd.GeoSeries, "buffer", fail_second_batch)
+        result = spatial_buffer.invoke({"layer_name": "chunk_failure", "distance": 100, "unit": "m"})
+
+        assert result.startswith("缓冲区分析失败:")
+        assert "chunk_failure_缓冲区" not in _registered_layers
+
     @pytest.mark.parametrize("coordinates,expected", [
         ([[179.9, 10.0], [-179.9, 10.0]], "跨越日期变更线"),
         ([[0.0, 85.0]], "超出 UTM 投影适用纬度"),

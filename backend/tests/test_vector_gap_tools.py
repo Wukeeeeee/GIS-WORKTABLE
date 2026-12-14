@@ -486,6 +486,8 @@ def test_points_to_line_orders_by_order_field_and_skips_small_groups():
         "layer_name": "pp", "group_field": "g", "order_field": "ord", "close_ring": False,
     })
     assert "完成" in r and "跳过 1" in r, r
+    from backend.services.graph import _stream_tool_warning
+    assert _stream_tool_warning(r)
     out, _ = T._layer_to_gdf("pp_点转线")
     assert out is not None and len(out) == 1
     row = out.iloc[0]

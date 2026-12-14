@@ -974,6 +974,20 @@ test('non-stream cancellation response keeps the task cancelled after stream fal
   assert.equal(h.tasks[0].error, '用户取消');
 });
 
+for (const [status, expected] of [['partial', 'partial'], ['error', 'failed']]) {
+  test('final task status without step cards: ' + status, async () => {
+    const event = { type: 'done', response: '分析返回', layers: [], execution_status: status };
+    const bytes = new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n');
+    let reads = 0;
+    const h = createChatHarness({ ok: true, body: { getReader() { return { read() {
+      return Promise.resolve(reads++ === 0 ? { done: false, value: bytes } : { done: true });
+    } }; } } });
+    h.window.GIS.chat.init();
+    await h.window.GIS.chat.send('对图层做分析');
+    assert.equal(h.tasks[0].status, expected);
+  });
+}
+
 test('unresolved failed GIS steps mark the task as partially completed', async () => {
   const events = [
     { type: 'tool_start', tool_call_id: 'failed-call', step_id: 'failed-step', name: 'buffer' },
@@ -1264,4 +1278,54 @@ test('delayed layer restore resolves after a replacement request has already fin
   assert.deepEqual(addedStateLayers, [], 'stale request must not register restored layers after replacement');
   assert.deepEqual(colorOperations, [], 'stale request must not apply layer operations after replacement');
   assert.equal(autoSaveCalls, autoSaveAfterSecond, 'stale request must not trigger an additional autoSave after replacement');
+});
+
+test('execution_status partial finishes execution cards with partial warning state', async () => {
+  const payload = [
+    'data: ' + JSON.stringify({
+      type: 'tool_start', step_id: 'step-p', step_label: '生成椭圆', name: 'directional_distribution',
+      tool_call_id: 'call-p', input: '{}',
+    }) + '\n\n',
+    'data: ' + JSON.stringify({
+      type: 'tool_end', step_id: 'step-p', step_label: '生成椭圆', name: 'directional_distribution',
+      tool_call_id: 'call-p', status: 'success', is_error: false, output: 'done',
+    }) + '\n\n',
+    'data: ' + JSON.stringify({
+      type: 'done',
+      response: '部分分组已跳过',
+      execution_status: 'partial',
+      layers: [],
+    }) + '\n\n',
+  ].join('');
+  const bytes = new TextEncoder().encode(payload);
+  let readCount = 0;
+  const streamResponse = {
+    ok: true,
+    body: {
+      getReader() {
+        return {
+          read() {
+            return Promise.resolve(readCount++ === 0 ? { done: false, value: bytes } : { done: true });
+          },
+        };
+      },
+    },
+  };
+  const harness = createChatHarness(streamResponse, true);
+  let finishArgs = null;
+  const originalCreate = harness.window.GIS.executionCards.create;
+  harness.window.GIS.executionCards.create = container => {
+    const instance = originalCreate(container);
+    const origFinish = instance.finish;
+    instance.finish = (status, message) => {
+      finishArgs = { status, message };
+      return origFinish(status, message);
+    };
+    return instance;
+  };
+  harness.window.GIS.chat.init();
+  await harness.window.GIS.chat.send('执行方向分布');
+
+  assert.deepEqual(finishArgs, { status: 'partial', message: '部分步骤存在警告或跳过项' });
+  assert.equal(harness.tasks[0].status, 'partial');
 });

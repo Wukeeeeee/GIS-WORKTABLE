@@ -757,8 +757,6 @@ def least_cost_path(cost_layer: str, source_layer: str, destination_layer: str) 
         if not lines:
             return "错误：源与目的地之间不存在可达路径（被 nodata/非正值阻断）"
         gdf = gpd.GeoDataFrame({"total_cost": costs}, geometry=lines, crs=crs)
-        out_name = f"{sname}_到_{dname}_代价路径"
-        _gdf_to_layer(gdf, out_name)
         from pyproj import CRS
         raster_crs = CRS.from_user_input(crs)
         if raster_crs.is_geographic:
@@ -769,6 +767,9 @@ def least_cost_path(cost_layer: str, source_layer: str, destination_layer: str) 
             length_m = sum(line.length for line in lines) * unit_to_meters
             length_method = "栅格投影单位换算"
         len_km = length_m / 1000.0
+        with _state_lock:
+            out_name = _disambiguate_layer_name(f"{sname}_到_{dname}_代价路径")
+            _gdf_to_layer(gdf, out_name)
         return (f"最小代价路径完成（与 cost_distance 共用 8 邻域图）：{len(lines)} 条路径，"
                 f"总代价 {min(costs):.3f}~{max(costs):.3f}，路径总长 {len_km:.2f} km（{length_method}）。"
                 f"图层「{out_name}」已加载到地图")

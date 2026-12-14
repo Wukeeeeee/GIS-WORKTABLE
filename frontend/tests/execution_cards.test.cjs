@@ -272,3 +272,35 @@ test('empty or malformed map deltas create no phantom steps', () => {
   for (const layer_ops of [null, {}, []]) h.cards.handle({ type: 'layer_ops_delta', layer_ops });
   assert.equal(h.container.children[0].hidden, true);
 });
+
+test('spatial partial metadata survives truncated output and a failed call can retry', () => {
+  const { cards, container } = createCards();
+  cards.handle({ type: 'tool_start', step_id: 'spatial', name: 'spatial_intersect', tool_call_id: 'partial' });
+  cards.handle({ type: 'tool_end', step_id: 'spatial', name: 'spatial_intersect', tool_call_id: 'partial',
+    status: 'partial', has_warning: true, is_error: false, output: '{"message":"' + 'x'.repeat(1200) });
+  assert.match(container.children[0].children[0].className, /ai-step-warning/);
+  cards.handle({ type: 'tool_start', step_id: 'buffer', name: 'spatial_buffer', tool_call_id: 'failed' });
+  cards.handle({ type: 'tool_end', step_id: 'buffer', name: 'spatial_buffer', tool_call_id: 'failed',
+    status: 'error', is_error: true, output: '缓冲区分析失败: 第二批失败，未创建输出图层' });
+  assert.match(container.children[0].children[1].className, /ai-step-failed/);
+  cards.handle({ type: 'tool_start', step_id: 'buffer', name: 'spatial_buffer', tool_call_id: 'retry' });
+  cards.handle({ type: 'tool_end', step_id: 'buffer', name: 'spatial_buffer', tool_call_id: 'retry',
+    status: 'success', is_error: false, output: '已创建缓冲区，2 个要素' });
+  cards.finish();
+  assert.match(container.children[0].children[1].className, /ai-step-success/);
+});
+
+test('finish("partial") marks running cards as warning and returns partial true', () => {
+  const running = createCards();
+  start(running.cards, 'step-1', 'step-1', 'spatial_intersect');
+  const outcomeRunning = running.cards.finish('partial', '部分步骤存在警告或跳过项');
+  assert.equal(outcomeRunning.partial, true);
+  assert.match(row(running).className, /ai-step-warning/);
+
+  const finished = createCards();
+  start(finished.cards, 'step-2', 'step-2', 'spatial_buffer');
+  end(finished.cards, 'step-2', 'step-2', 'spatial_buffer', { status: 'success', output: 'done' });
+  const outcomeFinished = finished.cards.finish('partial', '部分步骤存在警告或跳过项');
+  assert.equal(outcomeFinished.partial, true);
+  assert.match(row(finished).className, /ai-step-success/);
+});
